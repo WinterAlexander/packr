@@ -48,23 +48,6 @@ val distributionDirectoryPath: Path = buildDir.toPath().resolve("distribute")
 
 
 /**
- * The combined platform MacOS executable file path
- */
-val macOsLipoOutputFilePath: Path = distributionDirectoryPath.resolve("packrLauncher-macos")
-
-/**
- * Combines the executables into a combined platform executable. Currently only 64 bit architecture is built, so it doesn't do anything.
- */
-val macOsLipo = tasks.register<Exec>("macOsLipo") {
-   workingDir = distributionDirectoryPath.toFile()
-   outputs.file(macOsLipoOutputFilePath.toFile())
-   executable = "lipo"
-   args("-create")
-   args("-output")
-   args(macOsLipoOutputFilePath.fileName.toString())
-}
-
-/**
  * Configuration for holding the release executables that are built
  */
 val currentOsExecutableZip = tasks.register<Zip>("currentOsExecutableZip") {}
@@ -116,14 +99,10 @@ application {
          logger.info("binaryLinkTask.linkedFile = ${binaryLinkTask.linkedFile.get()}")
 
          publishing.publications.register<MavenPublication>(publicationName) {
-            val artifactFile = if (targetMachine.operatingSystemFamily.isMacOs) macOsLipoOutputFilePath.toFile() as Any else binaryLinkTask.linkedFile
+            val artifactFile = binaryLinkTask.linkedFile
             artifact(artifactFile) {
-               if (targetMachine.operatingSystemFamily.isMacOs) {
-                  builtBy(macOsLipo)
-               } else {
-                  builtBy(binaryLinkTask)
-               }
 
+               builtBy(binaryLinkTask)
                groupId = project.group as String
                version = project.version as String
                artifactId = publicationName
@@ -133,33 +112,12 @@ application {
          // Add the executable to the current OS produced configuration
          currentOsExecutableZip.configure {
             dependsOn(binaryLinkTask)
-            if (targetMachine.operatingSystemFamily.isMacOs) {
-               dependsOn(macOsLipo)
-               from(macOsLipoOutputFilePath) {
-                  rename(".*", publicationName)
-               }
-            } else {
-               from(binaryLinkTask.linkedFile) {
-                  rename(".*", publicationName)
-               }
+            from(binaryLinkTask.linkedFile) {
+               rename(".*", publicationName)
             }
          }
       }
 
-      // Add another target to lipo
-      if (binaryCompileTask.isOptimized && targetMachine.operatingSystemFamily.isMacOs) {
-         macOsLipo.configure {
-            dependsOn(binaryLinkTask)
-            inputs.file(binaryLinkTask.linkedFile)
-            args("-arch")
-            when (targetMachine.architecture.name) {
-               MachineArchitecture.X86 -> args("i386")
-               MachineArchitecture.X86_64 -> args("x86_64")
-               else -> throw GradleException("Don't know the lipo -arch flag for architecture ${targetMachine.architecture.name}")
-            }
-            args(binaryLinkTask.linkedFile.get().asFile.absolutePath)
-         }
-      }
 
       if (binaryToolChain is VisualCpp) {
          binaryCompileTask.includes(file("$javaHomePathString/include/win32"))
