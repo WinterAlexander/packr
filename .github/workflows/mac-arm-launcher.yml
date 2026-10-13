@@ -1,0 +1,153 @@
+# Builds the packr launcher (packr-mac) for Apple Silicon with a pinned minimum macOS version,
+# packages it into the packr 2.3.0 jar used by MakerKing and smoke-tests it on macOS 15.
+name: Mac ARM launcher
+
+on:
+  push:
+    branches: [ 2.3.0-arm ]
+    paths:
+      - .github/workflows/mac-arm-launcher.yml
+      - PackrLauncher/src/**
+      - DrOpt/dropt/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Without this, clang targets the macOS version of the build machine (e.g. 26.0 on macOS Tahoe)
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+  PACKR_JAR_URL: https://github.com/karlsabo/packr/releases/download/2.3.0/packr-all-2.3.0.jar
+  ZULU_URL: https://cdn.azul.com/zulu/bin/zulu8.96.0.19-ca-jdk8.0.502-macosx_aarch64.zip
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      # Provides the JNI headers, and runs packr for the smoke test
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8'
+
+      - name: Show environment
+        run: |
+          sw_vers
+          uname -m
+          clang --version
+
+      - name: Compile launcher
+        run: |
+          set -euxo pipefail
+          FLAGS=(-arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -O2 -fPIC -fmessage-length=0 -Wwrite-strings)
+          INCLUDES=(-IDrOpt/dropt/include -IPackrLauncher/src/main/headers -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin")
+          mkdir -p out/obj
+          for f in dropt dropt_handlers dropt_string; do
+            clang "${FLAGS[@]}" -x c -std=c11 "${INCLUDES[@]}" -c "DrOpt/dropt/src/$f.c" -o "out/obj/$f.o"
+          done
+          for f in packr macos/packr_macos; do
+            clang++ "${FLAGS[@]}" -std=c++11 "${INCLUDES[@]}" -c "PackrLauncher/src/main/cpp/$f.cpp" -o "out/obj/$(basename "$f").o"
+          done
+          clang++ -arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" out/obj/*.o -ldl -framework CoreFoundation -o out/packr-mac
+          strip -S -x out/packr-mac
+          codesign --force --sign - out/packr-mac
+
+      - name: Verify launcher
+        run: |
+          set -euxo pipefail
+          file out/packr-mac
+          test "$(lipo -archs out/packr-mac)" = "arm64"
+          otool -l out/packr-mac | grep -A4 LC_BUILD_VERSION | grep -q "minos $MACOSX_DEPLOYMENT_TARGET"
+          if otool -l out/packr-mac | grep -q LC_DYLD_CHAINED_FIXUPS; then echo "Chained fixups would require macOS 12+"; exit 1; fi
+          otool -L out/packr-mac
+          nm -um out/packr-mac
+          if strings -a out/packr-mac | grep -E '/Users/|/private/|/var/folders/'; then echo "Build path leaked into the binary"; exit 1; fi
+          codesign --verify --verbose out/packr-mac
+          codesign -dv out/packr-mac
+          version="$(out/packr-mac --cli --version || true)"
+          echo "$version"
+          grep -q ' version ' <<< "$version"
+
+      - name: Package packr jar
+        run: |
+          set -euxo pipefail
+          curl -fsSL -o out/packr-2.3.0-mac-arm.jar "$PACKR_JAR_URL"
+          (cd out && zip packr-2.3.0-mac-arm.jar packr-mac)
+          unzip -l out/packr-2.3.0-mac-arm.jar packr-mac
+          shasum -a 256 out/packr-mac out/packr-2.3.0-mac-arm.jar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packr-2.3.0-mac-arm
+          path: |
+            out/packr-mac
+            out/packr-2.3.0-mac-arm.jar
+          if-no-files-found: error
+
+      - name: Smoke test (bundle and launch a Java 8 app like MakerKing)
+        timeout-minutes: 10
+        run: |
+          set -euxo pipefail
+          mkdir -p smoke/classes smoke/jdk
+          cat > smoke/Hello.java <<'EOF'
+          import java.io.FileWriter;
+          import java.io.Writer;
+
+          public class Hello {
+              public static void main(String[] args) throws Exception {
+                  String message = "packr smoke test OK: Java " + System.getProperty("java.version")
+                          + " (" + System.getProperty("os.arch") + ") on macOS " + System.getProperty("os.version");
+                  System.out.println(message);
+                  if (args.length > 0) {
+                      try (Writer writer = new FileWriter(args[0])) {
+                          writer.write(message + "\n");
+                      }
+                  }
+                  // The macOS launcher keeps its main thread in a run loop, so the app has to exit explicitly
+                  System.exit(0);
+              }
+          }
+          EOF
+          javac -d smoke/classes smoke/Hello.java
+          jar cf smoke/hello.jar -C smoke/classes .
+          curl -fsSL -o smoke/zulu.zip "$ZULU_URL"
+          unzip -q smoke/zulu.zip -d smoke/jdk
+          cat > smoke/packr.json <<'EOF'
+          {
+            "platform": "mac",
+            "jdk": "smoke/jdk",
+            "executable": "Hello",
+            "classpath": ["smoke/hello.jar"],
+            "mainclass": "Hello",
+            "output": "smoke/Hello.app",
+            "bundle": "net.makerking.packrsmoketest",
+            "vmargs": ["-Dfile.encoding=UTF-8", "-Xmx512M", "-Xms64M", "--add-exports java.base/jdk.internal.misc=ALL-UNNAMED"]
+          }
+          EOF
+          java -jar out/packr-2.3.0-mac-arm.jar smoke/packr.json
+          cmp out/packr-mac smoke/Hello.app/Contents/MacOS/Hello
+
+          # Run the executable directly
+          smoke/Hello.app/Contents/MacOS/Hello "$PWD/smoke/direct.txt"
+          grep 'smoke test OK' smoke/direct.txt
+
+          # Launch through Launch Services, like opening it from Finder
+          open -W smoke/Hello.app --args "$PWD/smoke/open.txt"
+          grep 'smoke test OK' smoke/open.txt
+
+      - name: Control (same launcher marked as requiring macOS 26)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          set -uxo pipefail
+          cp -R smoke/Hello.app smoke/Hello26.app
+          vtool -set-build-version macos 26.0 26.0 -replace -output smoke/Hello26.app/Contents/MacOS/Hello out/packr-mac
+          codesign --force --sign - smoke/Hello26.app/Contents/MacOS/Hello
+          otool -l smoke/Hello26.app/Contents/MacOS/Hello | grep -A4 LC_BUILD_VERSION
+          if open -W smoke/Hello26.app --args "$PWD/smoke/open26.txt"; then
+            echo "::warning::A launcher requiring macOS 26 was accepted on macOS $(sw_vers -productVersion)"
+          else
+            echo "Launch Services refused the macOS 26 launcher on macOS $(sw_vers -productVersion), as expected"
+          fi
