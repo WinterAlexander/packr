@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '8'
       - name: Build packr jar
         run: ./gradlew --no-daemon --no-configure-on-demand :Packr:test :Packr:shadowJar
