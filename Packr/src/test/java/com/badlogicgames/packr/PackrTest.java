@@ -16,6 +16,9 @@
 
 package com.badlogicgames.packr;
 
+import com.badlogicgames.packr.ArchiveUtils.ArchiveType;
+import org.apache.commons.compress.archivers.ArchiveException;
+import org.apache.commons.compress.compressors.CompressorException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,9 +26,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -79,5 +84,38 @@ class PackrTest {
 				return;
 		  }
 		  fail("Should have thrown a not empty exception");
+	 }
+
+	 @Test void removePlatformLibsRemovesForeignLibsInSubdirectories (@TempDir Path tempDirectoryPath)
+		 throws IOException, ArchiveException, CompressorException {
+		  Path resourcesFolder = Files.createDirectories(tempDirectoryPath.resolve("resources"));
+		  Path sourceFolder = Files.createDirectories(tempDirectoryPath.resolve("source"));
+		  Path nestedFolder = Files.createDirectories(sourceFolder.resolve("nested/deeper"));
+		  Files.write(sourceFolder.resolve("libtop.so"), new byte[] {1});
+		  Files.write(sourceFolder.resolve("libtop.dylib"), new byte[] {1});
+		  Files.write(sourceFolder.resolve("libtop.dll"), new byte[] {1});
+		  Files.write(nestedFolder.resolve("libnested.so"), new byte[] {1});
+		  Files.write(nestedFolder.resolve("libnested.dylib"), new byte[] {1});
+		  Files.write(nestedFolder.resolve("libnested.dll"), new byte[] {1});
+		  Files.write(nestedFolder.resolve("keep.txt"), new byte[] {1});
+		  Path jarPath = resourcesFolder.resolve("app.jar");
+		  ArchiveUtils.createArchive(ArchiveType.ZIP, sourceFolder, jarPath);
+
+		  PackrConfig config = new PackrConfig();
+		  config.platform = PackrConfig.Platform.MacOS;
+		  config.removePlatformLibs = Collections.singletonList(jarPath.toString());
+		  PackrOutput output = new PackrOutput(tempDirectoryPath.toFile(), resourcesFolder.toFile());
+
+		  PackrReduce.removePlatformLibs(output, config, file -> false);
+
+		  Path extracted = tempDirectoryPath.resolve("extracted");
+		  ArchiveUtils.extractArchive(jarPath, extracted);
+		  assertFalse(Files.exists(extracted.resolve("libtop.so")));
+		  assertFalse(Files.exists(extracted.resolve("libtop.dll")));
+		  assertTrue(Files.exists(extracted.resolve("libtop.dylib")));
+		  assertFalse(Files.exists(extracted.resolve("nested/deeper/libnested.so")));
+		  assertFalse(Files.exists(extracted.resolve("nested/deeper/libnested.dll")));
+		  assertTrue(Files.exists(extracted.resolve("nested/deeper/libnested.dylib")));
+		  assertTrue(Files.exists(extracted.resolve("nested/deeper/keep.txt")));
 	 }
 }
