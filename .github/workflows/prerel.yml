@@ -1,0 +1,189 @@
+name: Build prerel
+
+on:
+  push:
+    branches: [ fix_libs_arm ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PREREL_NAME: prerel-4-1
+  ARM64_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5_8.tar.gz
+  X64_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_mac_hotspot_25.0.5_8.tar.gz
+
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Build packr jar
+        run: ./gradlew --no-daemon --no-configure-on-demand :Packr:test :Packr:shadowJar
+      - name: Stage packr jar
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          cp Packr/build/libs/Packr-*-all.jar "out/packr-all-${PREREL_NAME}.jar"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packr-jar
+          path: out/packr-all-${{ env.PREREL_NAME }}.jar
+          if-no-files-found: error
+
+  release:
+    needs: jar
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8'
+      - uses: actions/download-artifact@v8
+        with:
+          name: packr-jar
+          path: out
+      - name: Build universal launcher
+        run: |
+          set -euxo pipefail
+          for arch in x86_64 arm64; do
+            case "$arch" in
+              x86_64) min=10.13 ;;
+              arm64) min=11.0 ;;
+            esac
+            mkdir -p "out/$arch/obj"
+            flags=(-arch "$arch" -mmacosx-version-min="$min" -O2 -fPIC -fmessage-length=0 -Wwrite-strings "-DPACKR_VERSION_STRING=\"$PREREL_NAME\"")
+            includes=(-IDrOpt/dropt/include -IPackrLauncher/src/main/headers -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin")
+            for source in dropt dropt_handlers dropt_string; do
+              clang "${flags[@]}" -x c -std=c11 "${includes[@]}" -c "DrOpt/dropt/src/$source.c" -o "out/$arch/obj/$source.o"
+            done
+            for source in packr macos/packr_macos; do
+              clang++ "${flags[@]}" -std=c++14 "${includes[@]}" -c "PackrLauncher/src/main/cpp/$source.cpp" -o "out/$arch/obj/$(basename "$source").o"
+            done
+            clang++ -arch "$arch" -mmacosx-version-min="$min" "out/$arch/obj/dropt.o" "out/$arch/obj/dropt_handlers.o" "out/$arch/obj/dropt_string.o" "out/$arch/obj/packr.o" "out/$arch/obj/packr_macos.o" -ldl -framework CoreFoundation -o "out/$arch/packr-mac"
+            strip -S -x "out/$arch/packr-mac"
+          done
+          lipo -create -output out/packr-mac out/x86_64/packr-mac out/arm64/packr-mac
+          codesign --force --sign - out/packr-mac
+      - name: Verify launcher
+        run: |
+          set -euxo pipefail
+          file out/packr-mac
+          archs="$(lipo -archs out/packr-mac)"
+          echo "$archs"
+          for arch in x86_64 arm64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) exit 1 ;;
+            esac
+          done
+          for arch in x86_64 arm64; do
+            case "$arch" in
+              x86_64) min=10.13 ;;
+              arm64) min=11.0 ;;
+            esac
+            slice="out/packr-mac-$arch"
+            lipo -thin "$arch" out/packr-mac -output "$slice"
+            file "$slice"
+            otool -l "$slice" > "out/otool-$arch.txt"
+            grep -E "minos $min|version $min" "out/otool-$arch.txt"
+            if grep -q LC_DYLD_CHAINED_FIXUPS "out/otool-$arch.txt"; then exit 1; fi
+          done
+          if strings -a out/packr-mac | grep -E '/Users/|/private/|/var/folders/'; then exit 1; fi
+          codesign --verify --verbose out/packr-mac
+          codesign -dv out/packr-mac
+          version="$(out/packr-mac --cli --version)"
+          echo "$version"
+          grep -q " version $PREREL_NAME" <<< "$version"
+      - name: Package release jar
+        run: |
+          set -euxo pipefail
+          jar="$PWD/out/packr-all-${PREREL_NAME}.jar"
+          mkdir -p out/universal
+          cp out/packr-mac out/universal/packr-mac
+          (cd out/universal && zip -q "$jar" packr-mac)
+          rm -rf out/verify
+          mkdir -p out/verify
+          unzip -q "$jar" -d out/verify
+          cmp out/packr-mac out/verify/packr-mac
+          file out/verify/packr-mac out/verify/packr-linux-x64 out/verify/packr-windows-x64.exe
+          shasum -a 256 "$jar"
+      - name: Smoke test
+        timeout-minutes: 20
+        run: |
+          set -euxo pipefail
+          mkdir -p smoke/classes
+          cat > smoke/Hello.java <<'JAVA'
+          import java.io.FileWriter;
+          import java.io.Writer;
+
+          public class Hello {
+              public static void main(String[] args) throws Exception {
+                  String message = "packr smoke test OK: Java " + System.getProperty("java.version")
+                          + " (" + System.getProperty("os.arch") + ") on macOS " + System.getProperty("os.version");
+                  System.out.println(message);
+                  if (args.length > 0) {
+                      try (Writer writer = new FileWriter(args[0])) {
+                          writer.write(message + "\n");
+                      }
+                  }
+                  System.exit(0);
+              }
+          }
+          JAVA
+          javac -d smoke/classes smoke/Hello.java
+          jar cf smoke/hello.jar -C smoke/classes .
+          mkdir -p smoke/jdk-arm64
+          curl -fsSL -o smoke/arm64.tar.gz "$ARM64_JDK_URL"
+          tar -xzf smoke/arm64.tar.gz -C smoke/jdk-arm64 --strip-components=1
+          cat > smoke/arm64.json <<EOF
+          {
+            "platform": "mac",
+            "jdk": "smoke/jdk-arm64",
+            "executable": "Hello",
+            "classpath": ["smoke/hello.jar"],
+            "removelibs": ["smoke/hello.jar"],
+            "mainclass": "Hello",
+            "output": "smoke/Hello-arm64.app",
+            "bundle": "net.makerking.packrsmoketest",
+            "vmargs": ["-Dfile.encoding=UTF-8", "-Xmx512M", "-Xms64M", "---enable-native-access=ALL-UNNAMED", "---add-exports=java.desktop/com.sun.media.sound=ALL-UNNAMED", "---enable-final-field-mutation=ALL-UNNAMED", "---sun-misc-unsafe-memory-access=allow"]
+          }
+          EOF
+          java -jar "out/packr-all-${PREREL_NAME}.jar" smoke/arm64.json
+          cmp out/packr-mac smoke/Hello-arm64.app/Contents/MacOS/Hello
+          file smoke/Hello-arm64.app/Contents/Resources/jre/lib/server/libjvm.dylib
+          smoke/Hello-arm64.app/Contents/MacOS/Hello "$PWD/smoke/arm64-direct.txt"
+          grep 'Java 25' smoke/arm64-direct.txt
+          grep '(aarch64)' smoke/arm64-direct.txt
+          open -W smoke/Hello-arm64.app --args "$PWD/smoke/arm64-open.txt"
+          grep 'Java 25' smoke/arm64-open.txt
+          grep '(aarch64)' smoke/arm64-open.txt
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license || true
+          fi
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            mkdir -p smoke/jdk-x64
+            curl -fsSL -o smoke/x64.tar.gz "$X64_JDK_URL"
+            tar -xzf smoke/x64.tar.gz -C smoke/jdk-x64 --strip-components=1
+            sed -e 's/Hello-arm64/Hello-x64/g' -e 's/jdk-arm64/jdk-x64/g' smoke/arm64.json > smoke/x64.json
+            java -jar "out/packr-all-${PREREL_NAME}.jar" smoke/x64.json
+            cmp out/packr-mac smoke/Hello-x64.app/Contents/MacOS/Hello
+            file smoke/Hello-x64.app/Contents/Resources/jre/lib/server/libjvm.dylib
+            arch -x86_64 smoke/Hello-x64.app/Contents/MacOS/Hello "$PWD/smoke/x64-direct.txt"
+            grep 'Java 25' smoke/x64-direct.txt
+            grep '(x86_64)' smoke/x64-direct.txt
+          else
+            echo "Rosetta not available; skipping x86_64 runtime smoke test"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packr-all-${{ env.PREREL_NAME }}
+          path: |
+            out/packr-all-${{ env.PREREL_NAME }}.jar
+            out/packr-mac
+          if-no-files-found: error

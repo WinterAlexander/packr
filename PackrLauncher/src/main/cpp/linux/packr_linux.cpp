@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <limits.h>
+#include <cstdint>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
