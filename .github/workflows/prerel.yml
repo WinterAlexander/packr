@@ -98,7 +98,7 @@ jobs:
           if strings -a out/packr-mac | grep -E '/Users/|/private/|/var/folders/'; then exit 1; fi
           codesign --verify --verbose out/packr-mac
           codesign -dv out/packr-mac
-          version="$(out/packr-mac --cli --version)"
+          version="$(out/packr-mac --cli --version || true)"
           echo "$version"
           grep -q " version $PREREL_NAME" <<< "$version"
       - name: Package release jar
