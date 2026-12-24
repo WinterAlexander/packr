@@ -3,7 +3,14 @@ name: Build prerel
 on:
   push:
     branches: [ fix_libs_arm ]
+    paths-ignore:
+      - '.github/workflows/**'
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS runner label
+        required: false
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -37,7 +44,7 @@ jobs:
 
   release:
     needs: jar
-    runs-on: macos-26-intel
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -139,31 +146,45 @@ jobs:
           JAVA
           javac -d smoke/classes smoke/Hello.java
           jar cf smoke/hello.jar -C smoke/classes .
-          mkdir -p smoke/jdk-x64
-          curl -fsSL -o smoke/x64.tar.gz "$X64_JDK_URL"
-          tar -xzf smoke/x64.tar.gz -C smoke/jdk-x64 --strip-components=1
-          cat > smoke/x64.json <<EOF
+          host_arch="$(uname -m)"
+          if [ "$host_arch" = "arm64" ]; then
+            suffix=arm64
+            jdk_url="$ARM64_JDK_URL"
+            expected_arch="(aarch64)"
+          else
+            suffix=x64
+            jdk_url="$X64_JDK_URL"
+            expected_arch="(x86_64)"
+          fi
+          jdk_dir="smoke/jdk-$suffix"
+          jdk_archive="smoke/$suffix.tar.gz"
+          config="smoke/$suffix.json"
+          mkdir -p "$jdk_dir"
+          curl -fsSL -o "$jdk_archive" "$jdk_url"
+          tar -xzf "$jdk_archive" -C "$jdk_dir" --strip-components=1
+          cat > "$config" <<EOF
           {
             "platform": "mac",
-            "jdk": "smoke/jdk-x64",
+            "jdk": "$jdk_dir",
             "executable": "Hello",
             "classpath": ["smoke/hello.jar"],
             "removelibs": ["smoke/hello.jar"],
             "mainclass": "Hello",
-            "output": "smoke/Hello-x64.app",
+            "output": "smoke/Hello-$suffix.app",
             "bundle": "net.makerking.packrsmoketest",
             "vmargs": ["-Dfile.encoding=UTF-8", "-Xmx512M", "-Xms64M", "---enable-native-access=ALL-UNNAMED", "---add-exports=java.desktop/com.sun.media.sound=ALL-UNNAMED", "---enable-final-field-mutation=ALL-UNNAMED", "---sun-misc-unsafe-memory-access=allow"]
           }
           EOF
-          java -jar "out/packr-all-${PREREL_NAME}.jar" smoke/x64.json
-          cmp out/packr-mac smoke/Hello-x64.app/Contents/MacOS/Hello
-          file smoke/Hello-x64.app/Contents/Resources/jre/lib/server/libjvm.dylib
-          smoke/Hello-x64.app/Contents/MacOS/Hello "$PWD/smoke/x64-direct.txt"
-          grep 'Java 25' smoke/x64-direct.txt
-          grep '(x86_64)' smoke/x64-direct.txt
-          open -W smoke/Hello-x64.app --args "$PWD/smoke/x64-open.txt"
-          grep 'Java 25' smoke/x64-open.txt
-          grep '(x86_64)' smoke/x64-open.txt
+          java -jar "out/packr-all-${PREREL_NAME}.jar" "$config"
+          app="smoke/Hello-$suffix.app"
+          cmp out/packr-mac "$app/Contents/MacOS/Hello"
+          file "$app/Contents/Resources/jre/lib/server/libjvm.dylib"
+          "$app/Contents/MacOS/Hello" "$PWD/smoke/$suffix-direct.txt"
+          grep 'Java 25' "smoke/$suffix-direct.txt"
+          grep -F "$expected_arch" "smoke/$suffix-direct.txt"
+          open -W "$app" --args "$PWD/smoke/$suffix-open.txt"
+          grep 'Java 25' "smoke/$suffix-open.txt"
+          grep -F "$expected_arch" "smoke/$suffix-open.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: packr-all-${{ env.PREREL_NAME }}
