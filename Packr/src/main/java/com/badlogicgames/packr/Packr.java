@@ -16,7 +16,6 @@
 
 package com.badlogicgames.packr;
 
-import com.badlogicgames.packr.PackrConfig.Platform;
 import com.lexicalscope.jewel.cli.ArgumentValidationException;
 import com.lexicalscope.jewel.cli.CliFactory;
 import com.lexicalscope.jewel.cli.ValidationFailure;
@@ -24,8 +23,6 @@ import org.apache.commons.compress.archivers.ArchiveException;
 import org.apache.commons.compress.compressors.CompressorException;
 import org.apache.commons.compress.utils.FileNameUtils;
 import org.apache.commons.compress.utils.IOUtils;
-import org.zeroturnaround.zip.ZipUtil;
-import org.zeroturnaround.zip.commons.FileUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -33,6 +30,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -44,7 +42,6 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.function.Predicate;
 
@@ -57,18 +54,18 @@ import static com.badlogicgames.packr.ArchiveUtils.extractArchive;
  */
 public class Packr {
 
-	 public static final String JRE_RELATIVE_PATH_NAME = "jre";
-	 private PackrConfig config;
-	 private Predicate<File> removePlatformLibsFileFilter = f -> false;
+   private static final String DEFAULT_JRE_PATH = "jre";
+   private PackrConfig config;
+   private Predicate<File> removePlatformLibsFileFilter = f -> false;
 
-	 /**
-	  * The main CLI entrance.
-	  *
-	  * @param args Should conform to {@link PackrCommandLine}
-	  */
-	 public static void main (String[] args) {
+   /**
+    * The main CLI entrance.
+    *
+    * @param args Should conform to {@link PackrCommandLine}
+    */
+   public static void main(String[] args) {
 
-		  try {
+      try {
 
 				PackrCommandLine commandLine = CliFactory.parseArguments(PackrCommandLine.class, args.length > 0 ? args : new String[] {"-h"});
 
@@ -181,8 +178,6 @@ public class Packr {
 		  copyResources(output);
 
 		  PackrReduce.removePlatformLibs(output, config, removePlatformLibsFileFilter);
-
-		  removeArchitectureLib(config);
 
 		  System.out.println("Done!");
 	 }
@@ -316,18 +311,21 @@ public class Packr {
 	  * @throws IOException if an IO error occurs
 	  */
 	 private void writeConfig (PackrOutput output) throws IOException {
-		  StringBuilder builder = new StringBuilder();
-		  builder.append("{\n");
-		  builder.append("  \"classPath\": [");
+       StringBuilder builder = new StringBuilder();
+       builder.append("{\n");
+       if (config.jrePath != null) {
+          builder.append("  \"jrePath\": \"").append(config.jrePath).append("\",\n");
+       }
+       builder.append("  \"classPath\": [");
 
-		  String delimiter = "\n";
-		  for (String f : config.classpath) {
-				builder.append(delimiter).append("    \"").append(new File(f).getName()).append("\"");
-				delimiter = ",\n";
-		  }
-		  builder.append("\n  ],\n");
+       String delimiter = "\n";
+       for (String f : config.classpath) {
+          builder.append(delimiter).append("    \"").append(new File(f).getName()).append("\"");
+          delimiter = ",\n";
+       }
+       builder.append("\n  ],\n");
 
-		  builder.append("  \"mainClass\": \"").append(config.mainClass).append("\",\n");
+       builder.append("  \"mainClass\": \"").append(config.mainClass).append("\",\n");
 		  builder.append("  \"useZgcIfSupportedOs\": ").append(config.useZgcIfSupportedOs).append(",\n");
 		  builder.append("  \"vmArgs\": [\n");
 
@@ -345,10 +343,11 @@ public class Packr {
 		  }
 		  builder.append("  ]\n");
 		  builder.append("}");
-
-		  try (Writer writer = new FileWriter(new File(output.resourcesFolder, "config.json"))) {
-				writer.write(builder.toString());
-		  }
+		 try (Writer writer = new OutputStreamWriter(new FileOutputStream(
+				 new File(output.resourcesFolder, config.executable + ".json")),
+				 StandardCharsets.UTF_8)) {
+			 writer.write(builder.toString());
+		 }
 	 }
 
 	 /**
@@ -369,25 +368,32 @@ public class Packr {
 		  if (extractToCache && config.cacheJre.exists()) {
 				if (config.cacheJre.isDirectory()) {
 					 // check if the cache directory is empty
-					 String[] files = config.cacheJre.list();
-					 skipExtractToCache = files != null && files.length > 0;
-				} else {
-					 throw new IOException(config.cacheJre + " must be a directory");
-				}
-		  }
+               String[] files = config.cacheJre.list();
+               skipExtractToCache = files != null && files.length > 0;
+            } else {
+               throw new IOException(config.cacheJre + " must be a directory");
+            }
+        }
 
-		  // path to extract JRE to (cache, or target folder)
-		  File jreStoragePath = extractToCache ? config.cacheJre : output.resourcesFolder;
+       // path to extract JRE to (cache, or target folder)
+       File jreStoragePath = extractToCache ? config.cacheJre : output.resourcesFolder;
 
-		  if (skipExtractToCache) {
-				System.out.println("Using cached JRE in '" + config.cacheJre + "' ...");
-		  } else {
-				// path to extract JRE from (folder, zip or remote)
-				boolean fetchFromRemote = config.jdk.startsWith("http://") || config.jdk.startsWith("https://");
-				File jdkFile = fetchFromRemote ? new File(jreStoragePath, "jdk.zip") : new File(config.jdk);
+       final String jrePath;
+       if (config.jrePath == null) {
+          jrePath = DEFAULT_JRE_PATH;
+       } else {
+          jrePath = config.jrePath;
+       }
 
-				// download from remote
-				if (fetchFromRemote) {
+       if (skipExtractToCache) {
+          System.out.println("Using cached JRE in '" + config.cacheJre + "' ...");
+       } else {
+          // path to extract JRE from (folder, zip or remote)
+          boolean fetchFromRemote = config.jdk.startsWith("http://") || config.jdk.startsWith("https://");
+          File jdkFile = fetchFromRemote ? new File(jreStoragePath, "jdk.zip") : new File(config.jdk);
+
+          // download from remote
+          if (fetchFromRemote) {
 					 System.out.println("Downloading JDK from '" + config.jdk + "' ...");
 					 try (InputStream remote = new URL(config.jdk).openStream()) {
 						  try (OutputStream outJdk = new FileOutputStream(jdkFile)) {
@@ -406,44 +412,44 @@ public class Packr {
 
 				if (jdkFile.isDirectory()) {
 					 PackrFileUtils.copyDirectory(jdkFile, tmp);
-				} else {
-					 extractArchive(jdkFile.toPath(), tmp.toPath());
-				}
+            } else {
+               extractArchive(jdkFile.toPath(), tmp.toPath());
+            }
 
-				// copy the JVM sub folder
-				File jre = findJvmDynamicLibraryBaseDirectory(tmp.toPath());
-				if (jre == null) {
-					 throw new IOException("Couldn't find JRE in JDK, see '" + tmp.getAbsolutePath() + "'");
-				}
+          // copy the JVM sub folder
+          File jre = findJvmDynamicLibraryBaseDirectory(tmp.toPath());
+          if (jre == null) {
+             throw new IOException("Couldn't find JRE in JDK, see '" + tmp.getAbsolutePath() + "'");
+          }
 
-				PackrFileUtils.copyDirectory(jre, new File(jreStoragePath, JRE_RELATIVE_PATH_NAME));
-				PackrFileUtils.deleteDirectory(tmp);
+          PackrFileUtils.copyDirectory(jre, new File(jreStoragePath, jrePath));
+          PackrFileUtils.deleteDirectory(tmp);
 
-				if (fetchFromRemote) {
-					 Files.deleteIfExists(jdkFile.toPath());
-				}
+          if (fetchFromRemote) {
+             Files.deleteIfExists(jdkFile.toPath());
+          }
 
-				// run minimize
-				PackrReduce.minimizeJre(jreStoragePath, config);
-		  }
+          // run minimize
+          PackrReduce.minimizeJre(jreStoragePath, config);
+       }
 
-		  if (extractToCache) {
-				// if cache is used, copy again here; if the JRE is cached already,
-				// this is the only copy done (and everything above is skipped)
-				PackrFileUtils.copyDirectory(jreStoragePath, output.resourcesFolder);
-		  }
+       if (extractToCache) {
+          // if cache is used, copy again here; if the JRE is cached already,
+          // this is the only copy done (and everything above is skipped)
+          PackrFileUtils.copyDirectory(jreStoragePath, output.resourcesFolder);
+       }
 
-		  Files.walkFileTree(output.resourcesFolder.toPath().resolve(JRE_RELATIVE_PATH_NAME), new SimpleFileVisitor<Path>() {
-				@Override public FileVisitResult visitFile (Path file, BasicFileAttributes attrs) throws IOException {
-					 final String parentFilename = file.getParent().getFileName().toString();
-					 final String filename = file.getFileName().toString();
-					 final String filenameExtension = FileNameUtils.getExtension(filename);
+       Files.walkFileTree(output.resourcesFolder.toPath().resolve(jrePath), new SimpleFileVisitor<Path>() {
+          @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+             final String parentFilename = file.getParent().getFileName().toString();
+             final String filename = file.getFileName().toString();
+             final String filenameExtension = FileNameUtils.getExtension(filename);
 
-					 final boolean isInBinOrLibDirectory = parentFilename.equalsIgnoreCase("bin") || parentFilename.equalsIgnoreCase("lib");
-					 final boolean isExecutableFile = filenameExtension.trim().length() == 0 || filenameExtension.equalsIgnoreCase("exe");
+             final boolean isInBinOrLibDirectory = parentFilename.equalsIgnoreCase("bin") || parentFilename.equalsIgnoreCase("lib");
+             final boolean isExecutableFile = filenameExtension.trim().length() == 0 || filenameExtension.equalsIgnoreCase("exe");
 
-					 if (isInBinOrLibDirectory && isExecutableFile) {
-						  PackrFileUtils.chmodX(file.toFile());
+             if (isInBinOrLibDirectory && isExecutableFile) {
+                PackrFileUtils.chmodX(file.toFile());
 					 }
 					 return super.visitFile(file, attrs);
 				}
@@ -523,90 +529,4 @@ public class Packr {
 		  }
 	 }
 
-	 private static void removeArchitectureLib(PackrConfig config) throws IOException
-	 {
-	    if(config.removePlatformLibs == null || config.removePlatformLibs.isEmpty())
-			return;
-
-		if(config.platform == Platform.MacOS)
-			return;
-
-		boolean is64 = config.platform.name().contains("64");
-
-		System.out.println("Removing unrelated architecture platform libs ...");
-
-		// let's remove any shared libs not used on the platform, e.g. libGDX/LWJGL natives
-		for(String classpath : config.removePlatformLibs)
-		{
-			File jar = new File(config.outDir, new File(classpath).getName());
-			File jarDir = new File(config.outDir, jar.getName() + ".tmp");
-
-			if(config.verbose)
-			{
-				if(jar.isDirectory())
-					System.out.println("  # JAR '" + jar.getName() + "' is a directory");
-				else
-					System.out.println("  # Unpacking '" + jar.getName() + "' ...");
-			}
-
-			if(!jar.isDirectory())
-				ZipUtil.unpack(jar, jarDir);
-			else
-				jarDir = jar; // run in-place for directories
-
-
-			File[] files = jarDir.listFiles();
-
-			if(files != null)
-				for(File file : files)
-				{
-					if(!isLib(file))
-						continue;
-
-					if(is64 && !file.getName().contains("64") || !is64 && file.getName().contains("64"))
-					{
-						if(config.verbose)
-							System.out.println("  # Removing '" + file.getPath() + "'");
-
-						deleteFile(file);
-					}
-				}
-
-			if(!jar.isDirectory())
-			{
-				if(config.verbose)
-					System.out.println("  # Repacking '" + jar.getName() + "' ...");
-
-				long beforeLen = jar.length();
-
-				deleteFile(jar);
-
-				ZipUtil.pack(jarDir, jar);
-				FileUtils.deleteDirectory(jarDir);
-
-				long afterLen = jar.length();
-				if(config.verbose)
-					System.out.println("  # " + beforeLen / 1024 + " kb -> " + afterLen / 1024 + " kb");
-			}
-		}
-	}
-
-	private static boolean isLib(File file)
-	{
-		String name = file.getName().toLowerCase(Locale.ENGLISH);
-
-		return name.endsWith(".dll") || name.endsWith(".so") || name.endsWith("dylib");
-	}
-
-	/**
-	 * Deletes specified file
-	 * @param file file to delete
-	 *
-	 * @throws IOException if an I/O error occurs
-	 */
-	private static void deleteFile(File file) throws IOException
-	{
-		if(!file.delete())
-			throw new IOException("Couldn't delete file " + file.getAbsolutePath());
-	}
 }

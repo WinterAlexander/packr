@@ -26,8 +26,9 @@
 #include <memory>
 #include <cstring>
 
-#ifdef UNICODE
+#include <locale>
 #include <codecvt>
+#ifdef UNICODE
 #define stringCompare wcscmp
 #define findLastCharacter wcsrchr
 #else
@@ -44,7 +45,7 @@ bool verbose = false;
  */
 static string workingDir;
 static string executableName;
-static string configurationPath = "config.json";
+static string configurationPath;
 
 static size_t cmdLineArgc = 0;
 
@@ -190,10 +191,15 @@ static int loadStaticMethod(JNIEnv *env, const vector<string> &classPath, const 
 }
 
 static sajson::document readConfigurationFile(const string &fileName) {
-
+#ifdef UNICODE
+    wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+    wstring fileNameWstring = converter.from_bytes(fileName);
+    // On Windows, fstream's constructor accepts a wchar_t file name that is unicode.
+    std::fstream in(fileNameWstring.c_str(), std::ios::in | std::ios::binary);
+#else
     ifstream in(fileName.c_str(), std::ios::in | std::ios::binary);
-    string content((istreambuf_iterator<char>(in)), (istreambuf_iterator<char>()));
-
+#endif
+    string content = string((istreambuf_iterator<char>(in)), (istreambuf_iterator<char>()));
     sajson::document json = sajson::parse(sajson::literal(content.c_str()));
     return json;
 }
@@ -314,10 +320,39 @@ string getExecutableName(const dropt_char *executablePath) {
 #endif
 }
 
+/**
+ * Strips ".exe" suffix from the executable name and appends ".json".
+ * @param executableName the UTF-8 encoded executable name
+ * @return UTF-8 encoded configuration path
+ */
+string getDefaultConfigurationPath(string& executableName) {
+    wstring_convert<codecvt_utf8_utf16<wchar_t>> converter;
+    wstring executableNameWstring = converter.from_bytes(executableName);
+    wstring exeSuffix = wstring(L".exe");
+    bool hasExeSuffix = executableNameWstring.size() >= exeSuffix.size() &&
+        executableNameWstring.compare(executableNameWstring.size() - exeSuffix.size(),
+            exeSuffix.size(), exeSuffix) == 0;
+    wstring appName;
+    if (hasExeSuffix)
+        appName = executableNameWstring.substr(0, executableNameWstring.size() - exeSuffix.size());
+    else
+        appName = executableNameWstring;
+    wstring defaultConfigurationPath = appName + L".json";
+    return converter.to_bytes(defaultConfigurationPath);
+}
+
 bool setCmdLineArguments(int argc, dropt_char **argv) {
     const dropt_char *executablePath = getExecutablePath(argv[0]);
     workingDir = getExecutableDirectory(executablePath);
     executableName = getExecutableName(executablePath);
+    string defaultConfigurationPath = getDefaultConfigurationPath(executableName);
+    const dropt_char* defaultConfigurationPathDroptChar;
+#ifdef UNICODE
+    wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+    defaultConfigurationPathDroptChar = converter.from_bytes(defaultConfigurationPath).c_str();
+#else
+    defaultConfigurationPathDroptChar = defaultConfigurationPath.c_str();
+#endif
 
     dropt_bool showHelp = 0;
     dropt_bool showVersion = 0;
@@ -359,7 +394,7 @@ bool setCmdLineArguments(int argc, dropt_char **argv) {
                               {'\0',
                                DROPT_TEXT_LITERAL("config"),
                                DROPT_TEXT_LITERAL("Specifies the configuration file."),
-                               DROPT_TEXT_LITERAL("config.json"),
+                               defaultConfigurationPathDroptChar,
                                dropt_handle_string,
                                &config,
                                dropt_attr_optional_val},
@@ -420,15 +455,29 @@ bool setCmdLineArguments(int argc, dropt_char **argv) {
                 }
 
                 if (config != nullptr) {
+#ifdef UNICODE
+                    configurationPath = converter.to_bytes(wstring(config));
+#else
+                    configurationPath = string(config);
+#endif
                     if (verbose) {
-                        cout << "Using configuration file " << config << " ..." << endl;
+                        cout << "Using custom configuration file " << configurationPath << " ..." << endl;
                     }
-                    configurationPath = string((char *) config);
+                }
+                else {
+                    if (verbose) {
+                        cout << "Using default configuration file " << defaultConfigurationPath << " ..." << endl;
+                    }
+                    configurationPath = defaultConfigurationPath;
                 }
             }
         } else {
             // treat all arguments as "remains"
             remains = &argv[1];
+            if (verbose) {
+                cout << "Using default configuration file " << defaultConfigurationPath << " ..." << endl;
+            }
+            configurationPath = defaultConfigurationPath;
         }
 
         // count number of unparsed arguments
@@ -444,7 +493,6 @@ bool setCmdLineArguments(int argc, dropt_char **argv) {
 
         while (*remains != nullptr) {
 #ifdef UNICODE
-            wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
             string utf8CommandLineArgument = converter.to_bytes(*remains);
             cmdLineArgv[cmdLineArgc] = strdup(utf8CommandLineArgument.c_str());
 #else
@@ -453,7 +501,9 @@ bool setCmdLineArguments(int argc, dropt_char **argv) {
             cmdLineArgc++;
             remains++;
         }
-    }
+    } else {
+		configurationPath = defaultConfigurationPath;
+	}
 
     dropt_free_context(droptContext);
 
@@ -496,8 +546,28 @@ void launchJavaVM(const LaunchJavaVMCallback &callback) {
 
     GetDefaultJavaVMInitArgs getDefaultJavaVMInitArgs = nullptr;
     CreateJavaVM createJavaVM = nullptr;
-
-    if (!loadJNIFunctions(&getDefaultJavaVMInitArgs, &createJavaVM)) {
+    wstring trimmedJrePathWstring;
+    string trimmedJrePathString;
+    const dropt_char* jrePath = nullptr;
+    if (hasJsonValue(jsonRoot, "jrePath", sajson::TYPE_STRING)) {
+        const string originalJrePathString = getJsonValue(jsonRoot, "jrePath").as_string();
+        wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+        wstring originalJrePathWstring = converter.from_bytes(originalJrePathString);
+        trimmedJrePathWstring = originalJrePathWstring;
+        // Removes trailing slash.
+        if (L'/' == trimmedJrePathWstring.back())
+            trimmedJrePathWstring.pop_back();
+#ifdef UNICODE
+        jrePath = trimmedJrePathWstring.c_str();
+#else
+        trimmedJrePathString = converter.to_bytes(trimmedJrePathWstring);
+        jrePath = trimmedJrePathString.c_str();
+#endif
+    }
+    else {
+        jrePath = DROPT_TEXT_LITERAL("jre");
+    }
+    if (!loadJNIFunctions(jrePath, &getDefaultJavaVMInitArgs, &createJavaVM)) {
         cerr << "Error: failed to load VM runtime library!" << endl;
         exit(EXIT_FAILURE);
     }
