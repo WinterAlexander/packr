@@ -250,8 +250,9 @@ application {
          binaryCompileTask.compilerArgs.add("-fmessage-length=0")
          binaryCompileTask.compilerArgs.add("-Wwrite-strings")
          if (targetMachine.operatingSystemFamily.isMacOs) {
-            binaryCompileTask.compilerArgs.add("-mmacosx-version-min=${rootProject.ext["macOsMinimumVersion"]}")
-            binaryLinkTask.linkerArgs.add("-mmacosx-version-min=${rootProject.ext["macOsMinimumVersion"]}")
+            val minimumMacOsVersion = if (targetMachine.architecture.name == "aarch64") "11.0" else rootProject.ext["macOsMinimumVersion"]
+            binaryCompileTask.compilerArgs.add("-mmacosx-version-min=$minimumMacOsVersion")
+            binaryLinkTask.linkerArgs.add("-mmacosx-version-min=$minimumMacOsVersion")
          }
 
          binaryCompileTask.compilerArgs.add("-std=c++14")
