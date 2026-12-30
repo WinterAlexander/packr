@@ -350,7 +350,7 @@ publishing {
 
 signing.useGpgCmd()
 
-if (isSnapshot) {
+if (isSnapshot || findProperty("skipSigning")?.toString()?.toBoolean() == true) {
    logger.info("Skipping signing")
 } else {
    publishing.publications.configureEach {

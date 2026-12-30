@@ -61,12 +61,16 @@ val macOsLipoOutputFilePath: Path = distributionDirectoryPath.resolve("packrLaun
  * Combines the executables into a combined platform executable. Currently only 64 bit architecture is built, so it doesn't do anything.
  */
 val macOsLipo = tasks.register<Exec>("macOsLipo") {
-   workingDir = distributionDirectoryPath.toFile()
+   val outputDirectory = distributionDirectoryPath.toFile()
+   workingDir = outputDirectory
    outputs.file(macOsLipoOutputFilePath.toFile())
    executable = "lipo"
    args("-create")
    args("-output")
    args(macOsLipoOutputFilePath.fileName.toString())
+   doFirst {
+      outputDirectory.mkdirs()
+   }
 }
 
 /**
@@ -417,7 +421,7 @@ publishing {
 
 signing.useGpgCmd()
 
-if (isSnapshot) {
+if (isSnapshot || findProperty("skipSigning")?.toString()?.toBoolean() == true) {
    logger.info("Skipping signing ")
 } else {
    publishing.publications.configureEach {
