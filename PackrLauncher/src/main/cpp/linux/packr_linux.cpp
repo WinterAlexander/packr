@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <limits.h>
+#include <cstdint>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -41,21 +42,22 @@ int main(int argc, char** argv) {
     return 0;
 }
 
-bool loadJNIFunctions(GetDefaultJavaVMInitArgs* getDefaultJavaVMInitArgs, CreateJavaVM* createJavaVM) {
+bool loadJNIFunctions(const dropt_char* jrePath, GetDefaultJavaVMInitArgs* getDefaultJavaVMInitArgs, CreateJavaVM* createJavaVM) {
 
     void* handle;
     struct stat buffer;
+    std::string jrePathString(jrePath);
 
-    if (handle == NULL && stat("jre/lib/server/libjvm.so", &buffer) == 0) {
-        handle = dlopen("jre/lib/server/libjvm.so", RTLD_LAZY);
+    if (handle == NULL && stat((jrePathString + "/lib/server/libjvm.so").c_str(), &buffer) == 0) {
+        handle = dlopen((jrePathString + "/lib/server/libjvm.so").c_str(), RTLD_LAZY);
     }
 
-    if (handle == NULL && stat("jre/lib/amd64/server/libjvm.so", &buffer) == 0) {
-        handle = dlopen("jre/lib/amd64/server/libjvm.so", RTLD_LAZY);
+    if (handle == NULL && stat((jrePathString + "/lib/amd64/server/libjvm.so").c_str(), &buffer) == 0) {
+        handle = dlopen((jrePathString + "/lib/amd64/server/libjvm.so").c_str(), RTLD_LAZY);
     }
 
-    if (handle == NULL && stat("jre/lib/i386/server/libjvm.so", &buffer) == 0) {
-        handle = dlopen("jre/lib/i386/server/libjvm.so", RTLD_LAZY);
+    if (handle == NULL && stat((jrePathString + "/lib/i386/server/libjvm.so").c_str(), &buffer) == 0) {
+        handle = dlopen((jrePathString + "/lib/i386/server/libjvm.so").c_str(), RTLD_LAZY);
     }
 
     if (handle == NULL) {

@@ -99,7 +99,7 @@ dependencies {
 }
 
 application {
-   mainClassName = "com.badlogicgames.packrtestapp.PackrAllTestApplication"
+   mainClass.set("com.badlogicgames.packrtestapp.PackrAllTestApplication")
 }
 
 /**
@@ -107,7 +107,7 @@ application {
  */
 val jarTask: TaskProvider<Jar> = tasks.named<Jar>(JavaPlugin.JAR_TASK_NAME) {
    @Suppress("UnstableApiUsage") manifest {
-      attributes["Main-Class"] = application.mainClassName
+      attributes["Main-Class"] = application.mainClass.get()
    }
 }
 
@@ -190,9 +190,9 @@ val createTestDirectory: TaskProvider<Task> = tasks.register("createTestDirector
 
                // run packr exe
                executable = if (isFamily(FAMILY_MAC)) {
-                  workingDir.toPath().resolve("Contents").resolve("MacOS").resolve("PackrAllTestApp").toAbsolutePath().toString()
+                  workingDir.toPath().resolve("Contents").resolve("MacOS").resolve("PackrAllTestAppÄ").toAbsolutePath().toString()
                } else {
-                  workingDir.toPath().resolve("PackrAllTestApp").toAbsolutePath().toString()
+                  workingDir.toPath().resolve("PackrAllTestAppÄ").toAbsolutePath().toString()
                }
                args("-c")
                args("--verbose")
@@ -286,7 +286,11 @@ fun createPackrContent(jdkPath: Path, osFamily: String, destination: Path) {
       args("--jdk")
       args(jdkPath.toFile())
       args("--executable")
-      args("PackrAllTestApp")
+      // Tests unicode file name for default configuration PackrAllTestAppÄ.json.
+      args("PackrAllTestAppÄ")
+      // Tests a custom jre path.
+      args("--jrePath")
+      args("jre/123456Ä/")
       args("--classpath")
       Files.walk(jarTask.get().destinationDirectory.asFile.get().toPath()).use { pathStream ->
          pathStream.forEach { path ->

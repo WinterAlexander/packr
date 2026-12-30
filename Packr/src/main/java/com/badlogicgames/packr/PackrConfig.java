@@ -51,6 +51,7 @@ import java.util.List;
 	 public String bundleIdentifier;
 	 public boolean verbose;
 	 public boolean useZgcIfSupportedOs;
+	 public String jrePath;
 
 	 @SuppressWarnings("unused") public PackrConfig () {
 		  super();
@@ -130,6 +131,8 @@ import java.util.List;
 		  if (commandLine.useZgcIfSupportedOs()) {
 				useZgcIfSupportedOs = true;
 		  }
+
+		  jrePath = commandLine.jrePath();
 	 }
 
 	 private void readConfigJson (File configJson) throws IOException {
@@ -148,6 +151,9 @@ import java.util.List;
 		  if (json.get("classpath") != null) {
 				classpath = toStringArray(json.get("classpath").asArray());
 		  }
+		 if (json.get("jrePath") != null) {
+			 	jrePath = json.get("jrePath").asString();
+		 }
 		  if (json.get("removelibs") != null) {
 				removePlatformLibs = toStringArray(json.get("removelibs").asArray());
 		  }

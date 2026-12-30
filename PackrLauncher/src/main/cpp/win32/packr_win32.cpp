@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <codecvt>
+#include <algorithm> // For string character replacement std::replace.
 
 #include <packr.h>
 
@@ -255,7 +256,7 @@ void addDllDirectory(LPCWSTR directory) {
  * Loads every library found using the pattern {@code libraryPattern}.
  * @param libraryPattern the search pattern to use to locate shared libaries to load
  */
-void loadLibraries(const PTCHAR libraryPattern) {
+void loadLibraries(const TCHAR* libraryPattern) {
    WIN32_FIND_DATA FindFileData;
    HANDLE hFind = nullptr;
    TCHAR libraryPath[MAX_PATH];
@@ -282,15 +283,19 @@ void loadLibraries(const PTCHAR libraryPattern) {
    FindClose(hFind);
 }
 
-bool loadJNIFunctions(GetDefaultJavaVMInitArgs *getDefaultJavaVMInitArgs, CreateJavaVM *createJavaVM) {
-   addDllDirectory(TEXT("jre\\bin"));
-   addDllDirectory(TEXT("jre\\bin\\server"));
+bool loadJNIFunctions(const dropt_char* jrePath, GetDefaultJavaVMInitArgs *getDefaultJavaVMInitArgs, CreateJavaVM *createJavaVM) {
+   wstring backslashedJrePath = wstring(jrePath);
+   std::replace(backslashedJrePath.begin(), backslashedJrePath.end(), L'/', L'\\');
+   addDllDirectory((backslashedJrePath + L"\\bin").c_str());
+   addDllDirectory((backslashedJrePath + L"\\bin\\server").c_str());
 
    // Load every shared library in jre/bin because awt.dll doesn't load its dependent libraries using the correct search paths
-   loadLibraries(TEXT("jre\\bin\\*.dll"));
+   wstring allDllsWstring = backslashedJrePath + L"\\bin\\*.dll";
+   const dropt_char* allDlls = allDllsWstring.c_str();
+   loadLibraries(allDlls);
 
    TCHAR jvmDllFullPath[FULL_PATH_SIZE] = TEXT("");
-   if (GetFullPathName(TEXT("jre\\bin\\server\\jvm.dll"), FULL_PATH_SIZE, jvmDllFullPath, nullptr) == 0) {
+   if (GetFullPathName((backslashedJrePath + L"\\bin\\server\\jvm.dll").c_str(), FULL_PATH_SIZE, jvmDllFullPath, nullptr) == 0) {
       printLastError(TEXT("get the jvm.dll absolute path"));
       return false;
    }

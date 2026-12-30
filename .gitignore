@@ -4,5 +4,3 @@ build/
 
 # Jetbrains products
 /.idea/
-*.iml
-target/
