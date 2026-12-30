@@ -19,6 +19,7 @@
 import com.libgdx.gradle.isSnapshot
 import com.libgdx.gradle.packrPublishRepositories
 import org.gradle.internal.jvm.Jvm
+import org.gradle.plugins.signing.Sign
 import java.nio.file.Path
 
 group = rootProject.group
@@ -421,12 +422,21 @@ publishing {
 
 signing.useGpgCmd()
 
-if (isSnapshot || findProperty("skipSigning")?.toString()?.toBoolean() == true) {
+if (isSnapshot) {
    logger.info("Skipping signing ")
 } else {
    publishing.publications.configureEach {
       logger.info("Should sign publication ${this.name}")
       signing.sign(this)
+   }
+}
+
+gradle.taskGraph.whenReady {
+   val publishTasks = allTasks.filter { it.name.contains("PublicationTo") }
+   if (publishTasks.isNotEmpty() && publishTasks.all { it.name.endsWith("ToMavenLocal") }) {
+      tasks.withType<Sign>().configureEach {
+         enabled = false
+      }
    }
 }
 

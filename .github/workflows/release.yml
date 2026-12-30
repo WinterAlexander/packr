@@ -43,7 +43,7 @@ jobs:
           distribution: zulu
           java-version: '8'
       - name: Build and publish launcher
-        run: ./gradlew --no-daemon --no-configure-on-demand "-Dmaven.repo.local=${{ github.workspace }}/out/m2" -PskipSigning=true :PackrLauncher:build :PackrLauncher:${{ matrix.publish_task }}
+        run: ./gradlew --no-daemon --no-configure-on-demand "-Dmaven.repo.local=${{ github.workspace }}/out/m2" :PackrLauncher:build :PackrLauncher:${{ matrix.publish_task }}
       - name: Verify launcher
         shell: bash
         env:
@@ -131,7 +131,7 @@ jobs:
           cp "$(find out/m2/com/badlogicgames/packr/packrLauncher-windows-x86-64 -type f ! -name '*.pom' ! -name '*.xml')" out/expected/packr-windows-x64.exe
           cp "$(find out/m2/com/badlogicgames/packr/packrLauncher-macos -type f ! -name '*.pom' ! -name '*.xml')" out/expected/packr-mac
       - name: Build release jar
-        run: ./gradlew --no-daemon --no-configure-on-demand --refresh-dependencies -PskipSigning=true "-Pmaven.repository.url.0=file://$PWD/out/m2" -Pmaven.repository.isdownload.0=true :Packr:test :Packr:shadowJar
+        run: ./gradlew --no-daemon --no-configure-on-demand --refresh-dependencies "-Pmaven.repository.url.0=file://$PWD/out/m2" -Pmaven.repository.isdownload.0=true :Packr:test :Packr:shadowJar
       - name: Stage and verify release jar
         shell: bash
         run: |
