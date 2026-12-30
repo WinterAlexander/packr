@@ -1,0 +1,158 @@
+name: release-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  LINUX_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5_8.tar.gz
+  WINDOWS_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5_8.zip
+  ARM64_MAC_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5_8.tar.gz
+  X64_MAC_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_mac_hotspot_25.0.5_8.tar.gz
+
+jobs:
+  release-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Download release jar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          gh release download "$RELEASE_TAG" --pattern "packr-all-${RELEASE_TAG}.jar" --dir out --clobber
+          ls -l "out/packr-all-${RELEASE_TAG}.jar"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Test release jar
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euxo pipefail
+          mkdir -p release-test/classes
+          cat > release-test/Hello.java <<'JAVA'
+          import java.io.FileWriter;
+          import java.io.Writer;
+
+          public class Hello {
+              public static void main(String[] args) throws Exception {
+                  String message = "packr release test OK: Java " + System.getProperty("java.version")
+                          + " (" + System.getProperty("os.arch") + ") on " + System.getProperty("os.name") + " " + System.getProperty("os.version");
+                  System.out.println(message);
+                  if (args.length > 0) {
+                      try (Writer writer = new FileWriter(args[0])) {
+                          writer.write(message + "\n");
+                      }
+                  }
+                  System.exit(0);
+              }
+          }
+          JAVA
+          javac -d release-test/classes release-test/Hello.java
+          jar cf release-test/hello.jar -C release-test/classes .
+          case "$RUNNER_OS" in
+            Linux)
+              packr_platform=linux64
+              launcher_resource=packr-linux-x64
+              jdk_url="$LINUX_JDK_URL"
+              jdk_archive=release-test/jdk.tar.gz
+              expected_arch='(amd64)'
+              output=release-test/Hello-linux
+              exe="$output/Hello"
+              ;;
+            Windows)
+              packr_platform=windows64
+              launcher_resource=packr-windows-x64.exe
+              jdk_url="$WINDOWS_JDK_URL"
+              jdk_archive=release-test/jdk.zip
+              expected_arch='(amd64)'
+              output=release-test/Hello-windows
+              exe="$output/Hello.exe"
+              ;;
+            macOS)
+              packr_platform=mac
+              launcher_resource=packr-mac
+              jdk_archive=release-test/jdk.tar.gz
+              if [ "$(uname -m)" = "arm64" ]; then
+                jdk_url="$ARM64_MAC_JDK_URL"
+                expected_arch='(aarch64)'
+              else
+                jdk_url="$X64_MAC_JDK_URL"
+                expected_arch='(x86_64)'
+              fi
+              output=release-test/Hello-macos.app
+              exe="$output/Contents/MacOS/Hello"
+              ;;
+            *)
+              echo "Unsupported runner OS: $RUNNER_OS"
+              exit 1
+              ;;
+          esac
+          jdk_dir=release-test/jdk
+          mkdir -p "$jdk_dir"
+          curl -fsSL -o "$jdk_archive" "$jdk_url"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            unpack=release-test/jdk-unpack
+            mkdir -p "$unpack"
+            archive_win="$(cygpath -w "$PWD/$jdk_archive")"
+            unpack_win="$(cygpath -w "$PWD/$unpack")"
+            powershell -NoProfile -Command "Expand-Archive -LiteralPath '$archive_win' -DestinationPath '$unpack_win' -Force"
+            jdk_root="$(find "$unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            cp -R "$jdk_root/." "$jdk_dir/"
+          else
+            tar -xzf "$jdk_archive" -C "$jdk_dir" --strip-components=1
+          fi
+          config=release-test/config.json
+          cat > "$config" <<EOF
+          {
+            "platform": "$packr_platform",
+            "jdk": "$jdk_dir",
+            "executable": "Hello",
+            "classpath": ["release-test/hello.jar"],
+            "removelibs": ["release-test/hello.jar"],
+            "mainclass": "Hello",
+            "output": "$output",
+            "bundle": "net.makerking.packrreleasetest",
+            "vmargs": ["-Dfile.encoding=UTF-8", "-Xmx512M", "-Xms64M", "---enable-native-access=ALL-UNNAMED", "---add-exports=java.desktop/com.sun.media.sound=ALL-UNNAMED", "---enable-final-field-mutation=ALL-UNNAMED", "---sun-misc-unsafe-memory-access=allow"]
+          }
+          EOF
+          jar_name="packr-all-${RELEASE_TAG}.jar"
+          java -jar "out/$jar_name" "$config"
+          mkdir -p release-test/expected
+          cp "out/$jar_name" release-test/expected/packr.jar
+          (cd release-test/expected && jar xf packr.jar "$launcher_resource")
+          hash_file() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" | cut -d' ' -f1
+            else
+              shasum -a 256 "$1" | cut -d' ' -f1
+            fi
+          }
+          test "$(hash_file "release-test/expected/$launcher_resource")" = "$(hash_file "$exe")"
+          report="$PWD/release-test/$RUNNER_OS-direct.txt"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            report="$(cygpath -w "$report")"
+          fi
+          "$exe" "$report"
+          grep 'Java 25' "$report"
+          grep -F "$expected_arch" "$report"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            open -W "$output" --args "$PWD/release-test/macos-open.txt"
+            grep 'Java 25' release-test/macos-open.txt
+            grep -F "$expected_arch" release-test/macos-open.txt
+          fi
