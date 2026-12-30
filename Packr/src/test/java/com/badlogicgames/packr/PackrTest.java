@@ -86,6 +86,50 @@ class PackrTest {
 		  fail("Should have thrown a not empty exception");
 	 }
 
+	 @Test void minimizeJreHardRemovesJdkDevelopmentFilesForAllPlatforms (@TempDir Path tempDirectoryPath)
+		 throws IOException, ArchiveException, CompressorException {
+		  for (PackrConfig.Platform platform : PackrConfig.Platform.values()) {
+				Path output = Files.createDirectories(tempDirectoryPath.resolve(platform.desc));
+				Path jre = Files.createDirectories(output.resolve("jre"));
+				Files.createDirectories(jre.resolve("include"));
+				Files.write(jre.resolve("include/jni.h"), new byte[] {1});
+				Files.createDirectories(jre.resolve("man/man1"));
+				Files.write(jre.resolve("man/man1/java.1"), new byte[] {1});
+				Files.createDirectories(jre.resolve("legal/java.base"));
+				Files.write(jre.resolve("legal/java.base/LICENSE"), new byte[] {1});
+				Files.createDirectories(jre.resolve("lib/server"));
+				Files.createDirectories(jre.resolve("bin/server"));
+				Files.write(jre.resolve("lib/src.zip"), new byte[] {1});
+				Files.write(jre.resolve("lib/ct.sym"), new byte[] {1});
+				Files.write(jre.resolve("lib/modules"), new byte[] {1});
+				Files.write(jre.resolve("lib/server/classes.jsa"), new byte[] {1});
+				Files.write(jre.resolve("lib/server/classes_nocoops.jsa"), new byte[] {1});
+				Files.write(jre.resolve("lib/server/keep.txt"), new byte[] {1});
+				Files.write(jre.resolve("bin/server/classes.jsa"), new byte[] {1});
+				Files.write(jre.resolve("bin/server/classes_nocoops.jsa"), new byte[] {1});
+				Files.write(jre.resolve("bin/server/keep.txt"), new byte[] {1});
+
+				PackrConfig config = new PackrConfig();
+				config.platform = platform;
+				config.minimizeJre = "hard";
+
+				PackrReduce.minimizeJre(output.toFile(), config);
+
+				assertFalse(Files.exists(jre.resolve("include")));
+				assertFalse(Files.exists(jre.resolve("man")));
+				assertFalse(Files.exists(jre.resolve("lib/src.zip")));
+				assertFalse(Files.exists(jre.resolve("lib/ct.sym")));
+				assertFalse(Files.exists(jre.resolve("lib/server/classes.jsa")));
+				assertFalse(Files.exists(jre.resolve("lib/server/classes_nocoops.jsa")));
+				assertFalse(Files.exists(jre.resolve("bin/server/classes.jsa")));
+				assertFalse(Files.exists(jre.resolve("bin/server/classes_nocoops.jsa")));
+				assertTrue(Files.exists(jre.resolve("legal/java.base/LICENSE")));
+				assertTrue(Files.exists(jre.resolve("lib/modules")));
+				assertTrue(Files.exists(jre.resolve("lib/server/keep.txt")));
+				assertTrue(Files.exists(jre.resolve("bin/server/keep.txt")));
+		  }
+	 }
+
 	 @Test void removePlatformLibsRemovesForeignLibsInSubdirectories (@TempDir Path tempDirectoryPath)
 		 throws IOException, ArchiveException, CompressorException {
 		  Path resourcesFolder = Files.createDirectories(tempDirectoryPath.resolve("resources"));
