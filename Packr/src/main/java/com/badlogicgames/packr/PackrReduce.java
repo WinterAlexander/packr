@@ -28,9 +28,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -272,10 +276,12 @@ class PackrReduce {
 		  }
 
 		  boolean extractLibs = config.platformLibsOutDir != null;
-		  File libsOutputDir = null;
+		  final File libsOutputDir;
 		  if (extractLibs) {
 				libsOutputDir = new File(output.executableFolder, config.platformLibsOutDir.getPath());
 				Files.createDirectories(libsOutputDir.toPath());
+		  } else {
+				libsOutputDir = null;
 		  }
 
 		  System.out.println("Removing foreign platform libs ...");
@@ -334,15 +340,15 @@ class PackrReduce {
 					 jarDir = jar; // run in-place for directories
 				}
 
-				File[] files = jarDir.listFiles();
-				if (files != null) {
-					 for (File file : files) {
+				Files.walkFileTree(jarDir.toPath(), new SimpleFileVisitor<Path>() {
+					 @Override public FileVisitResult visitFile (Path path, BasicFileAttributes attrs) throws IOException {
+						  File file = path.toFile();
 						  boolean removed = false;
 						  if (removePlatformLibsFileFilter.test(file)) {
 								if (config.verbose) {
 									 System.out.println("  # Removing '" + file.getPath() + "' (filtered)");
 								}
-								Files.deleteIfExists(file.toPath());
+								Files.deleteIfExists(path);
 								removed = true;
 						  }
 						  if (!removed) {
@@ -351,7 +357,7 @@ class PackrReduce {
 										  if (config.verbose) {
 												System.out.println("  # Removing '" + file.getPath() + "'");
 										  }
-										  Files.deleteIfExists(file.toPath());
+										  Files.deleteIfExists(path);
 										  removed = true;
 										  break;
 									 }
@@ -363,12 +369,13 @@ class PackrReduce {
 										  System.out.println("  # Extracting '" + file.getPath() + "'");
 									 }
 									 File target = new File(libsOutputDir, file.getName());
-									 Files.copy(file.toPath(), target.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
-									 Files.deleteIfExists(file.toPath());
+									 Files.copy(path, target.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
+									 Files.deleteIfExists(path);
 								}
 						  }
+						  return FileVisitResult.CONTINUE;
 					 }
-				}
+				});
 
 				if (!jar.isDirectory()) {
 					 if (config.verbose) {

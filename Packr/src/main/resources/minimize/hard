@@ -37,7 +37,13 @@
     {
       "platform": "*",
       "paths": [
-        "jre/lib/rhino.jar"
+        "jre/lib/rhino.jar",
+        "jre/lib/src.zip",
+        "jre/lib/ct.sym",
+        "jre/include",
+        "jre/man",
+        "jre/lib/server/*.jsa",
+        "jre/bin/server/*.jsa"
       ]
     },
     {
