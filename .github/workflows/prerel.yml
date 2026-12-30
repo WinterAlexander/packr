@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  PREREL_NAME: prerel-4-1
+  PREREL_NAME: prerel-4-2
   ARM64_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5_8.tar.gz
   X64_JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_mac_hotspot_25.0.5_8.tar.gz
 
