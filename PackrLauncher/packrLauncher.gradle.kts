@@ -19,6 +19,7 @@
 import com.libgdx.gradle.isSnapshot
 import com.libgdx.gradle.packrPublishRepositories
 import org.gradle.internal.jvm.Jvm
+import org.gradle.plugins.signing.Sign
 import java.nio.file.Path
 
 group = rootProject.group
@@ -61,12 +62,16 @@ val macOsLipoOutputFilePath: Path = distributionDirectoryPath.resolve("packrLaun
  * Combines the executables into a combined platform executable. Currently only 64 bit architecture is built, so it doesn't do anything.
  */
 val macOsLipo = tasks.register<Exec>("macOsLipo") {
-   workingDir = distributionDirectoryPath.toFile()
+   val outputDirectory = distributionDirectoryPath.toFile()
+   workingDir = outputDirectory
    outputs.file(macOsLipoOutputFilePath.toFile())
    executable = "lipo"
    args("-create")
    args("-output")
    args(macOsLipoOutputFilePath.fileName.toString())
+   doFirst {
+      outputDirectory.mkdirs()
+   }
 }
 
 /**
@@ -423,6 +428,15 @@ if (isSnapshot) {
    publishing.publications.configureEach {
       logger.info("Should sign publication ${this.name}")
       signing.sign(this)
+   }
+}
+
+gradle.taskGraph.whenReady {
+   val publishTasks = allTasks.filter { it.name.contains("PublicationTo") }
+   if (publishTasks.isNotEmpty() && publishTasks.all { it.name.endsWith("ToMavenLocal") }) {
+      tasks.withType<Sign>().configureEach {
+         enabled = false
+      }
    }
 }
 

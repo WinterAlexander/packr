@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build-launchers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: launcher-linux
+            publication_artifact: packrLauncher-linux-x86-64
+            publish_task: publishPackrLauncher-linux-x86-64PublicationToMavenLocal
+          - os: windows-latest
+            artifact: launcher-windows
+            publication_artifact: packrLauncher-windows-x86-64
+            publish_task: publishPackrLauncher-windows-x86-64PublicationToMavenLocal
+          - os: macos-latest
+            artifact: launcher-macos
+            publication_artifact: packrLauncher-macos
+            publish_task: publishPackrLauncher-macosPublicationToMavenLocal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Build and publish launcher
+        run: ./gradlew --no-daemon --no-configure-on-demand "-Dmaven.repo.local=${{ github.workspace }}/out/m2" :PackrLauncher:build :PackrLauncher:${{ matrix.publish_task }}
+      - name: Verify launcher
+        shell: bash
+        env:
+          PUBLICATION_ARTIFACT: ${{ matrix.publication_artifact }}
+        run: |
+          set -euxo pipefail
+          artifact_dir="out/m2/com/badlogicgames/packr/${PUBLICATION_ARTIFACT}"
+          launcher="$(find "$artifact_dir" -type f ! -name '*.pom' ! -name '*.xml' | head -n 1)"
+          test -n "$launcher"
+          chmod +x "$launcher"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            strip -S -x "$launcher"
+            codesign --force --sign - "$launcher"
+            codesign --verify --verbose "$launcher"
+            archs="$(lipo -archs "$launcher")"
+            echo "$archs"
+            for arch in x86_64 arm64; do
+              case " $archs " in
+                *" $arch "*) ;;
+                *) exit 1 ;;
+              esac
+            done
+            for arch in x86_64 arm64; do
+              slice="out/$arch"
+              lipo -thin "$arch" "$launcher" -output "$slice"
+              otool -l "$slice" > "out/otool-$arch.txt"
+              if [ "$arch" = "arm64" ]; then
+                grep -E "minos 11\.0|version 11\.0" "out/otool-$arch.txt"
+              else
+                grep -E "minos |version " "out/otool-$arch.txt" >/dev/null
+              fi
+              if grep -q LC_DYLD_CHAINED_FIXUPS "out/otool-$arch.txt"; then exit 1; fi
+            done
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            test "$(head -c 2 "$launcher")" = "MZ"
+          else
+            file "$launcher" | grep -i 'ELF 64-bit'
+          fi
+          project_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts | head -n 1)"
+          test -n "$project_version"
+          grep -a -F -q "$project_version" "$launcher"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            version="$("$launcher" --cli --version || true)"
+            echo "$version"
+            grep -q " version $project_version" <<< "$version"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/m2
+          if-no-files-found: error
+
+  jar:
+    needs: build-launchers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8'
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-linux
+          path: out/launchers/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-windows
+          path: out/launchers/windows
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-macos
+          path: out/launchers/macos
+      - name: Assemble local Maven repository
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/m2 out/expected
+          for platform in linux windows macos; do
+            cp -R "out/launchers/$platform/." out/m2/
+          done
+          find out/m2 -name maven-metadata-local.xml -exec sh -c 'cp "$1" "${1%-local.xml}.xml"' _ {} \;
+          cp "$(find out/m2/com/badlogicgames/packr/packrLauncher-windows-x86-64 -type f ! -name '*.pom' ! -name '*.xml')" out/expected/packr-windows-x64.exe
+          cp "$(find out/m2/com/badlogicgames/packr/packrLauncher-macos -type f ! -name '*.pom' ! -name '*.xml')" out/expected/packr-mac
+      - name: Build release jar
+        run: ./gradlew --no-daemon --no-configure-on-demand --refresh-dependencies "-Pmaven.repository.url.0=file://$PWD/out/m2" -Pmaven.repository.isdownload.0=true :Packr:test :Packr:shadowJar
+      - name: Stage and verify release jar
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cp Packr/build/libs/Packr-*-all.jar "out/packr-all-${RELEASE_TAG}.jar"
+          jar="out/packr-all-${RELEASE_TAG}.jar"
+          unzip -l "$jar" packr-linux-x64 packr-windows-x64.exe packr-mac
+          cmp <(unzip -p "$jar" packr-linux-x64) Packr/build/packrLauncherCurrentOS/packr-linux-x64
+          cmp <(unzip -p "$jar" packr-windows-x64.exe) out/expected/packr-windows-x64.exe
+          cmp <(unzip -p "$jar" packr-mac) out/expected/packr-mac
+          shasum -a 256 "$jar"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packr-jar
+          path: out/packr-all-${{ env.RELEASE_TAG }}.jar
+          if-no-files-found: error
+
+  publish:
+    needs: jar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packr-jar
+          path: dist
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$RELEASE_TAG" "dist/packr-all-${RELEASE_TAG}.jar" --clobber

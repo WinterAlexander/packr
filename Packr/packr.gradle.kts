@@ -18,6 +18,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import com.libgdx.gradle.gitHubRepositoryForPackr
 import com.libgdx.gradle.isSnapshot
 import com.libgdx.gradle.packrPublishRepositories
+import org.gradle.plugins.signing.Sign
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -356,5 +357,14 @@ if (isSnapshot) {
    publishing.publications.configureEach {
       logger.info("Should sign publication ${this.name}")
       signing.sign(this)
+   }
+}
+
+gradle.taskGraph.whenReady {
+   val publishTasks = allTasks.filter { it.name.contains("PublicationTo") }
+   if (publishTasks.isNotEmpty() && publishTasks.all { it.name.endsWith("ToMavenLocal") }) {
+      tasks.withType<Sign>().configureEach {
+         enabled = false
+      }
    }
 }
